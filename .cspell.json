@@ -1,12 +1,8 @@
 {
     "words": [
-        "FNMS",
-        "insn",
-        "ivdep",
-        "Jeannerod",
-        "libmpfr",
+        "MAXMAG",
         "MFIR",
-        "MPFR",
-        "rsqrt"
+        "MINMAG",
+        "Vararg"
     ]
 }
