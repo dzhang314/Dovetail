@@ -106,4 +106,65 @@ end
 end
 
 
+######################################################### PROGRAM REPRESENTATION
+
+
+export MFIRProgram, formats, num_leaves, num_registers
+
+
+struct MFIRProgram{T<:Tuple}
+    num_inputs::Int
+    constants::Vector{T}
+    instructions::Vector{MFIRInstruction}
+    outputs::Vector{UInt16}
+
+    @inline function MFIRProgram(
+        num_inputs::Int,
+        constants::Vector{T},
+        instructions::Vector{MFIRInstruction},
+        outputs::Vector{UInt16},
+    ) where {T<:Tuple}
+        @assert isconcretetype(T)
+        @assert allunique(fieldtypes(T))
+        @assert 0 <= num_inputs <= typemax(UInt16)
+        leaf_offset = num_inputs + length(constants)
+        last_register = leaf_offset + length(instructions)
+        @assert 0 <= last_register <= typemax(UInt16)
+        for i in eachindex(instructions)
+            x = @inbounds instructions[i]
+            dst = (leaf_offset + i) % UInt16
+            @assert all(x.args .< dst)
+        end
+        @assert all(in(1:last_register), outputs)
+        return new{T}(num_inputs, constants, instructions, outputs)
+    end
+end
+
+
+@inline Base.:(==)(p::MFIRProgram, q::MFIRProgram) =
+    isequal(typeof(p), typeof(q)) &&
+        isequal(p.num_inputs, q.num_inputs) &&
+        isequal(p.constants, q.constants) &&
+        isequal(p.instructions, q.instructions) &&
+        isequal(p.outputs, q.outputs)
+
+
+@inline function Base.hash(p::MFIRProgram, h::UInt)
+    h = hash(typeof(p), h)
+    h = hash(p.num_inputs, h)
+    h = hash(p.constants, h)
+    h = hash(p.instructions, h)
+    return hash(p.outputs, h)
+end
+
+
+@inline formats(::MFIRProgram{T}) where {T} = fieldtypes(T)
+
+@inline num_leaves(p::MFIRProgram) = p.num_inputs + length(p.constants)
+
+@inline num_registers(p::MFIRProgram) = num_leaves(p) + length(p.instructions)
+
+
+################################################################################
+
 end # module MFIR
