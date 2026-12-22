@@ -167,7 +167,7 @@ end
 ############################################################# PROGRAM GENERATION
 
 
-export MFIRProgramBuilder
+export MFIRProgramBuilder, MFIRSymbolicValue, inputs, constant
 
 
 struct MFIRProgramBuilder{T<:Tuple}
@@ -206,6 +206,77 @@ function _intern!(
         return (last_register + 1) % UInt16
     end
 end
+
+
+struct MFIRSymbolicValue{T<:Tuple}
+    builder::MFIRProgramBuilder{T}
+    register::UInt16
+
+    @inline function MFIRSymbolicValue(
+        builder::MFIRProgramBuilder{T},
+        r::Integer,
+    ) where {T}
+        @assert one(UInt16) <= r <= num_registers(builder)
+        return new{T}(builder, r % UInt16)
+    end
+end
+
+
+@inline inputs(builder::MFIRProgramBuilder) =
+    (MFIRSymbolicValue(builder, i) for i = 1:builder.num_inputs)
+
+constant(builder::MFIRProgramBuilder{T}, c::T) where {T} =
+    MFIRSymbolicValue(builder, _intern!(builder, c))
+
+
+function (op::MFIROperation)(xs::Vararg{MFIRSymbolicValue,N}) where {N}
+    builder = first(xs).builder
+    @assert all(x.builder === builder for x in xs)
+    args = map(x -> x.register, xs)
+    return MFIRSymbolicValue(builder,
+        _intern!(builder, MFIRInstruction(op, args...)))
+end
+
+
+# 1-argument logical operations
+Base.:!(x::MFIRSymbolicValue) = MFIR_NOT(x)
+
+# 1-argument sign operations
+Base.:-(x::MFIRSymbolicValue) = MFIR_NEG(x)
+Base.abs(x::MFIRSymbolicValue) = MFIR_ABS(x)
+
+# 1-argument rounding operations
+Base.floor(x::MFIRSymbolicValue) = MFIR_FLOOR(x)
+Base.ceil(x::MFIRSymbolicValue) = MFIR_CEIL(x)
+Base.trunc(x::MFIRSymbolicValue) = MFIR_TRUNC(x)
+
+# 1-argument arithmetic operations
+Base.sqrt(x::MFIRSymbolicValue) = MFIR_SQRT(x)
+
+# 2-argument logical operations
+Base.:&(x::MFIRSymbolicValue, y::MFIRSymbolicValue) = MFIR_AND(x, y)
+Base.:|(x::MFIRSymbolicValue, y::MFIRSymbolicValue) = MFIR_OR(x, y)
+Base.xor(x::MFIRSymbolicValue, y::MFIRSymbolicValue) = MFIR_XOR(x, y)
+
+# 2-argument sign operations
+Base.copysign(x::MFIRSymbolicValue, y::MFIRSymbolicValue) = MFIR_COPYSIGN(x, y)
+
+# 2-argument comparison operations
+Base.:<(x::MFIRSymbolicValue, y::MFIRSymbolicValue) = MFIR_LT(x, y)
+
+# 2-argument arithmetic operations
+Base.:+(x::MFIRSymbolicValue, y::MFIRSymbolicValue) = MFIR_ADD(x, y)
+Base.:-(x::MFIRSymbolicValue, y::MFIRSymbolicValue) = MFIR_SUB(x, y)
+Base.:*(x::MFIRSymbolicValue, y::MFIRSymbolicValue) = MFIR_MUL(x, y)
+Base.:/(x::MFIRSymbolicValue, y::MFIRSymbolicValue) = MFIR_DIV(x, y)
+
+# 3-argument logical operations
+Base.ifelse(c::MFIRSymbolicValue, x::MFIRSymbolicValue, y::MFIRSymbolicValue) =
+    MFIR_SELECT(c, x, y)
+
+# 3-argument arithmetic operations
+Base.fma(x::MFIRSymbolicValue, y::MFIRSymbolicValue, z::MFIRSymbolicValue) =
+    MFIR_FMA(x, y, z)
 
 
 ################################################################################
