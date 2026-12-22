@@ -132,8 +132,7 @@ struct MFIRProgram{T<:Tuple}
         @assert 0 <= last_register <= typemax(UInt16)
         for i in eachindex(instructions)
             x = @inbounds instructions[i]
-            dst = (leaf_offset + i) % UInt16
-            @assert all(x.args .< dst)
+            @assert all(x.args .< leaf_offset + i)
         end
         @assert all(in(1:last_register), outputs)
         return new{T}(num_inputs, constants, instructions, outputs)
@@ -163,6 +162,50 @@ end
 @inline num_leaves(p::MFIRProgram) = p.num_inputs + length(p.constants)
 
 @inline num_registers(p::MFIRProgram) = num_leaves(p) + length(p.instructions)
+
+
+############################################################# PROGRAM GENERATION
+
+
+export MFIRProgramBuilder
+
+
+struct MFIRProgramBuilder{T<:Tuple}
+    num_inputs::Int
+    definitions::Vector{Union{T,MFIRInstruction}}
+    registers::Dict{Union{T,MFIRInstruction},UInt16}
+
+    function MFIRProgramBuilder{T}(num_inputs::Int) where {T<:Tuple}
+        @assert isconcretetype(T)
+        @assert allunique(fieldtypes(T))
+        @assert 0 <= num_inputs <= typemax(UInt16)
+        definitions = Union{T,MFIRInstruction}[]
+        registers = Dict{Union{T,MFIRInstruction},UInt16}()
+        return new{T}(num_inputs, definitions, registers)
+    end
+end
+
+
+@inline formats(::MFIRProgramBuilder{T}) where {T} = fieldtypes(T)
+
+@inline num_registers(builder::MFIRProgramBuilder) =
+    builder.num_inputs + length(builder.definitions)
+
+
+function _intern!(
+    builder::MFIRProgramBuilder{T},
+    definition::Union{T,MFIRInstruction},
+) where {T}
+    return get!(builder.registers, definition) do
+        last_register = num_registers(builder)
+        @assert last_register < typemax(UInt16)
+        if definition isa MFIRInstruction
+            @assert all(definition.args .<= last_register)
+        end
+        push!(builder.definitions, definition)
+        return (last_register + 1) % UInt16
+    end
+end
 
 
 ################################################################################
