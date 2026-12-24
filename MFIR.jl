@@ -109,10 +109,17 @@ end
 ######################################################### PROGRAM REPRESENTATION
 
 
-export MFIRProgram, formats, num_leaves, num_registers
+export AbstractProgram, MFIRProgram,
+    formats, num_leaves, num_registers, get_definition
 
 
-struct MFIRProgram{T<:Tuple}
+abstract type AbstractProgram{T<:Tuple} end
+
+
+@inline formats(::AbstractProgram{T}) where {T} = fieldtypes(T)
+
+
+struct MFIRProgram{T<:Tuple} <: AbstractProgram{T}
     num_inputs::Int
     constants::Vector{T}
     instructions::Vector{MFIRInstruction}
@@ -157,11 +164,19 @@ end
 end
 
 
-@inline formats(::MFIRProgram{T}) where {T} = fieldtypes(T)
-
 @inline num_leaves(p::MFIRProgram) = p.num_inputs + length(p.constants)
 
 @inline num_registers(p::MFIRProgram) = num_leaves(p) + length(p.instructions)
+
+
+@inline function get_definition(p::MFIRProgram, r::UInt16)
+    leaf_offset = num_leaves(p)
+    if r <= leaf_offset
+        return p.constants[r-p.num_inputs]
+    else
+        return p.instructions[r-leaf_offset]
+    end
+end
 
 
 ############################################################# PROGRAM GENERATION
@@ -170,7 +185,7 @@ end
 export MFIRProgramBuilder, MFIRSymbolicValue, inputs, constant
 
 
-struct MFIRProgramBuilder{T<:Tuple}
+struct MFIRProgramBuilder{T<:Tuple} <: AbstractProgram{T}
     num_inputs::Int
     definitions::Vector{Union{T,MFIRInstruction}}
     registers::Dict{Union{T,MFIRInstruction},UInt16}
@@ -186,10 +201,12 @@ struct MFIRProgramBuilder{T<:Tuple}
 end
 
 
-@inline formats(::MFIRProgramBuilder{T}) where {T} = fieldtypes(T)
-
 @inline num_registers(builder::MFIRProgramBuilder) =
     builder.num_inputs + length(builder.definitions)
+
+
+@inline get_definition(builder::MFIRProgramBuilder, r::UInt16) =
+    builder.definitions[r-builder.num_inputs]
 
 
 function _intern!(
