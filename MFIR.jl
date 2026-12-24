@@ -169,7 +169,7 @@ end
 @inline num_registers(p::MFIRProgram) = num_leaves(p) + length(p.instructions)
 
 
-@inline function get_definition(p::MFIRProgram, r::UInt16)
+@inline function get_definition(p::MFIRProgram, r::Integer)
     leaf_offset = num_leaves(p)
     if r <= leaf_offset
         return p.constants[r-p.num_inputs]
@@ -205,7 +205,7 @@ end
     builder.num_inputs + length(builder.definitions)
 
 
-@inline get_definition(builder::MFIRProgramBuilder, r::UInt16) =
+@inline get_definition(builder::MFIRProgramBuilder, r::Integer) =
     builder.definitions[r-builder.num_inputs]
 
 
@@ -294,6 +294,30 @@ Base.ifelse(c::MFIRSymbolicValue, x::MFIRSymbolicValue, y::MFIRSymbolicValue) =
 # 3-argument arithmetic operations
 Base.fma(x::MFIRSymbolicValue, y::MFIRSymbolicValue, z::MFIRSymbolicValue) =
     MFIR_FMA(x, y, z)
+
+
+############################################################### PROGRAM ANALYSIS
+
+
+export live_registers
+
+
+function live_registers(p::AbstractProgram, outputs::Vector{UInt16})
+    last_register = num_registers(p)
+    result = falses(last_register)
+    result[outputs] .= true
+    for i = last_register:-1:(p.num_inputs+1)
+        if result[i]
+            definition = get_definition(p, i)
+            if definition isa MFIRInstruction
+                for r in operands(definition)
+                    result[r] = true
+                end
+            end
+        end
+    end
+    return result
+end
 
 
 ################################################################################
