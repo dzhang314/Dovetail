@@ -1,6 +1,8 @@
 {
     "words": [
         "getfield",
+        "insn",
+        "ivdep",
         "MAXMAG",
         "MFIR",
         "MINMAG",
