@@ -86,26 +86,27 @@ struct MFIRInstruction
 end
 
 
-@inline Base.hash(x::MFIRInstruction, h::UInt) =
-    hash(@inline(reinterpret(UInt64, x)), h)
+@inline Base.hash(insn::MFIRInstruction, h::UInt) =
+    hash(@inline(reinterpret(UInt64, insn)), h)
 
 
-@inline Base.isless(x::MFIRInstruction, y::MFIRInstruction) =
-    isless((x.op, x.args), (y.op, y.args))
+@inline Base.isless(insn1::MFIRInstruction, insn2::MFIRInstruction) =
+    isless((insn1.op, insn1.args), (insn2.op, insn2.args))
 
 
-@inline operands(x::MFIRInstruction) = Iterators.take(x.args, arity(x.op))
+@inline operands(insn::MFIRInstruction) =
+    Iterators.take(insn.args, arity(insn.op))
 
 
-@inline function map_operands(f::F, x::MFIRInstruction) where {F}
-    a, b, c = x.args
-    n = arity(x.op)
+@inline function map_operands(f::F, insn::MFIRInstruction) where {F}
+    a, b, c = insn.args
+    n = arity(insn.op)
     if isone(n)
-        return MFIRInstruction(x.op, f(a))
+        return MFIRInstruction(insn.op, f(a))
     elseif n == 2
-        return MFIRInstruction(x.op, f(a), f(b))
+        return MFIRInstruction(insn.op, f(a), f(b))
     else
-        return MFIRInstruction(x.op, f(a), f(b), f(c))
+        return MFIRInstruction(insn.op, f(a), f(b), f(c))
     end
 end
 
@@ -142,8 +143,8 @@ struct MFIRProgram{T<:Tuple} <: AbstractProgram{T}
         last_register = leaf_offset + length(instructions)
         @assert 0 <= last_register <= typemax(UInt16)
         for i in eachindex(instructions)
-            x = @inbounds instructions[i]
-            @assert all(x.args .< leaf_offset + i)
+            insn = @inbounds instructions[i]
+            @assert all(insn.args .< leaf_offset + i)
         end
         @assert all(in(1:last_register), outputs)
         return new{T}(num_inputs, constants, instructions, outputs)
@@ -323,6 +324,8 @@ function live_registers(p::AbstractProgram, outputs::Vector{UInt16})
     return result
 end
 
+live_registers(p::MFIRProgram) = live_registers(p, p.outputs)
+
 
 function register_heights(p::AbstractProgram)
     last_register = num_registers(p)
@@ -336,6 +339,103 @@ function register_heights(p::AbstractProgram)
     end
     return result
 end
+
+
+########################################################### PROGRAM CANONIZATION
+
+
+export canonize
+
+
+function _group_by_height(p::AbstractProgram, outputs::Vector{UInt16})
+    live = live_registers(p, outputs)
+    heights = register_heights(p)
+    max_height = maximum(heights[r] for r in outputs; init=zero(UInt16))
+    register_range = (p.num_inputs+1):num_registers(p)
+    offsets = zeros(UInt16, max_height + 2)
+    for r in register_range
+        if live[r]
+            offsets[heights[r]+1] += one(UInt16)
+        end
+    end
+    cumsum!(offsets, offsets)
+    result = Vector{UInt16}(undef, last(offsets))
+    for r in reverse(register_range)
+        if live[r]
+            j = heights[r] + 1
+            result[offsets[j]] = r % UInt16
+            offsets[j] -= one(UInt16)
+        end
+    end
+    return (view(result, (offsets[h+1]+1):offsets[h+2]) for h = 0:max_height)
+end
+
+
+@inline function _order_operands(insn::MFIRInstruction)
+    op = insn.op
+    if ((op in (MFIR_AND, MFIR_OR, MFIR_XOR)) |
+        (op in (MFIR_MIN, MFIR_MAX, MFIR_MINMAG, MFIR_MAXMAG)) |
+        (op in (MFIR_ADD, MFIR_MUL)))
+        a, b, _ = insn.args
+        return MFIRInstruction(op, minmax(a, b)...)
+    elseif op == MFIR_FMA
+        a, b, c = insn.args
+        return MFIRInstruction(op, minmax(a, b)..., c)
+    else
+        return insn
+    end
+end
+
+
+function _canonical_program(
+    p::AbstractProgram{T},
+    outputs::Vector{UInt16},
+) where {T}
+    constant_registers, layers... = _group_by_height(p, outputs)
+    register_map = collect(one(UInt16):(num_registers(p)%UInt16))
+    constants = T[]
+    sort!(constant_registers; by=(r -> get_definition(p, r)))
+    for r in constant_registers
+        c = get_definition(p, r)
+        if isempty(constants) || !isequal(c, last(constants))
+            push!(constants, c)
+        end
+        register_map[r] = (p.num_inputs + length(constants)) % UInt16
+    end
+    leaf_offset = p.num_inputs + length(constants)
+    instructions = sizehint!(MFIRInstruction[], num_registers(p) - leaf_offset)
+    assignments = Tuple{MFIRInstruction,UInt16}[]
+    for layer in layers
+        resize!(assignments, length(layer))
+        @simd ivdep for i in eachindex(layer)
+            r = layer[i]
+            insn = get_definition(p, r)::MFIRInstruction
+            insn = map_operands(s -> register_map[s], insn)
+            assignments[i] = (_order_operands(insn), r)
+        end
+        sort!(assignments)
+        for (insn, r) in assignments
+            if isempty(instructions) || !isequal(insn, last(instructions))
+                push!(instructions, insn)
+            end
+            register_map[r] = (leaf_offset + length(instructions)) % UInt16
+        end
+    end
+    return MFIRProgram(p.num_inputs, constants, instructions,
+        register_map[outputs])
+end
+
+
+function MFIRProgram(
+    builder::MFIRProgramBuilder,
+    outputs::Vararg{MFIRSymbolicValue,N},
+) where {N}
+    @assert all(x.builder === builder for x in outputs)
+    return _canonical_program(builder, UInt16[x.register for x in outputs])
+end
+
+
+canonize(p::MFIRProgram) = _canonical_program(p, p.outputs)
 
 
 ################################################################################
