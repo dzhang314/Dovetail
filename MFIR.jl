@@ -90,6 +90,10 @@ end
     hash(@inline(reinterpret(UInt64, x)), h)
 
 
+@inline Base.isless(x::MFIRInstruction, y::MFIRInstruction) =
+    isless((x.op, x.args), (y.op, y.args))
+
+
 @inline operands(x::MFIRInstruction) = Iterators.take(x.args, arity(x.op))
 
 
@@ -240,7 +244,7 @@ end
 
 
 @inline inputs(builder::MFIRProgramBuilder) =
-    (MFIRSymbolicValue(builder, i) for i = 1:builder.num_inputs)
+    (MFIRSymbolicValue(builder, r) for r = 1:builder.num_inputs)
 
 constant(builder::MFIRProgramBuilder{T}, c::T) where {T} =
     MFIRSymbolicValue(builder, _intern!(builder, c))
@@ -299,21 +303,35 @@ Base.fma(x::MFIRSymbolicValue, y::MFIRSymbolicValue, z::MFIRSymbolicValue) =
 ############################################################### PROGRAM ANALYSIS
 
 
-export live_registers
+export live_registers, register_heights
 
 
 function live_registers(p::AbstractProgram, outputs::Vector{UInt16})
     last_register = num_registers(p)
     result = falses(last_register)
     result[outputs] .= true
-    for i = last_register:-1:(p.num_inputs+1)
-        if result[i]
-            definition = get_definition(p, i)
+    for r = last_register:-1:(p.num_inputs+1)
+        if result[r]
+            definition = get_definition(p, r)
             if definition isa MFIRInstruction
-                for r in operands(definition)
-                    result[r] = true
+                for s in operands(definition)
+                    result[s] = true
                 end
             end
+        end
+    end
+    return result
+end
+
+
+function register_heights(p::AbstractProgram)
+    last_register = num_registers(p)
+    result = zeros(UInt16, last_register)
+    for r = (p.num_inputs+1):last_register
+        definition = get_definition(p, r)
+        if definition isa MFIRInstruction
+            result[r] = one(UInt16) + maximum(
+                result[s] for s in operands(definition))
         end
     end
     return result
